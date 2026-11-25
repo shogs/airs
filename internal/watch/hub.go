@@ -50,6 +50,7 @@ type Hub struct {
 	items  map[int]*entry
 	subs   map[int]map[chan Event]struct{}
 	closed bool
+	quiet  bool // closed by Disconnect: subscribers aren't told the item is gone
 }
 
 // New starts a hub.
@@ -240,11 +241,15 @@ func (h *Hub) Unwatch(id int) {
 }
 
 // Subscribe returns a channel of events for id and a cancel function. An
-// unknown item yields Gone immediately.
+// unknown item yields Gone immediately; after Disconnect the channel is closed.
 func (h *Hub) Subscribe(id int) (<-chan Event, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ch := make(chan Event, 1)
+	if h.quiet {
+		close(ch)
+		return ch, func() {}
+	}
 	if _, ok := h.items[id]; !ok || h.closed {
 		sendGone(ch)
 		return ch, func() {}
@@ -264,17 +269,27 @@ func (h *Hub) Subscribe(id int) (<-chan Event, func()) {
 }
 
 // Close sends Gone to everyone and stops the hub.
-func (h *Hub) Close() error {
+func (h *Hub) Close() error { return h.close(false) }
+
+// Disconnect stops the hub without sending Gone: the items are coming back, so
+// subscribers should reconnect.
+func (h *Hub) Disconnect() error { return h.close(true) }
+
+func (h *Hub) close(quiet bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil
 	}
-	h.closed = true
+	h.closed, h.quiet = true, quiet
 	for id, e := range h.items {
 		e.release()
 		for ch := range h.subs[id] {
-			sendGone(ch)
+			if quiet {
+				close(ch)
+			} else {
+				sendGone(ch)
+			}
 		}
 	}
 	h.items, h.subs = map[int]*entry{}, map[int]map[chan Event]struct{}{}

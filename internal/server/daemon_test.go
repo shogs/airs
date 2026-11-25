@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"airs/internal/notes"
 	"airs/internal/paths"
 	"airs/internal/state"
+	"airs/internal/version"
 )
 
 // mutableNet is a netinfo.Source tests can switch between networks.
@@ -597,5 +599,56 @@ func TestReAddWithNotesDirWatchesIt(t *testing.T) {
 	os.WriteFile(filepath.Join(nd, "plan.notes.md"), []byte("note\n"), 0o644)
 	if ev := readEvent(t, r); ev != "change" {
 		t.Fatalf("got %q", ev)
+	}
+}
+
+func TestStatusHasVersion(t *testing.T) {
+	h := newHarness(t, trusted)
+	h.start(t, config.Config{Port: 0})
+	var s api.StatusResponse
+	if h.call(t, "GET", "/status", nil, &s); s.Version != version.String() || s.Version == "" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A stop meant for another server (one already replaced) is refused.
+func TestStopForAnotherPID(t *testing.T) {
+	h := newHarness(t, trusted)
+	h.start(t, config.Config{Port: 0})
+	h.call(t, "POST", "/items", api.AddRequest{Path: h.file(t, "notes.md")}, nil)
+	if code := h.call(t, "POST", "/stop", api.StopRequest{PID: os.Getpid() + 1, Restart: true}, nil); code != 409 {
+		t.Fatal(code)
+	}
+	if code := h.call(t, "GET", "/status", nil, nil); code != 200 {
+		t.Fatal("server stopped")
+	}
+}
+
+// Pages stay connected-able across a restart: no "gone"; a plain stop says it.
+func TestStopRestartSendsNoGone(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		h := newHarness(t, trusted)
+		h.start(t, config.Config{Port: 0})
+		h.call(t, "POST", "/items", api.AddRequest{Path: h.file(t, "notes.md")}, nil)
+		st, _ := state.Open(h.dirs.StateFile())
+		resp, err := http.Get("http://" + h.d.HTTPAddr() + "/_airs/events/" + st.Items()[0].Key())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(resp.Body)
+		if ev := readEvent(t, r); ev != "ready" {
+			t.Fatal(ev)
+		}
+		if code := h.call(t, "POST", "/stop", api.StopRequest{PID: os.Getpid(), Restart: restart}, nil); code != 200 {
+			t.Fatal(code)
+		}
+		b, _ := io.ReadAll(r)
+		resp.Body.Close()
+		if gone := strings.Contains(string(b), "gone"); gone == restart {
+			t.Fatalf("restart=%v: stream ended with %q", restart, b)
+		}
+		if err := h.waitExit(t, time.Second); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

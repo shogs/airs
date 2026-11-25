@@ -56,6 +56,17 @@ type StatusResponse struct {
 	Fingerprint    string `json:"fingerprint,omitempty"`
 	AnyNetwork     bool   `json:"any_network"`
 	PID            int    `json:"pid"`
+	Version        string `json:"version"` // the server's, empty before 0.0.1
+}
+
+// StopRequest is the optional body of POST /stop.
+type StopRequest struct {
+	// PID, if set, must be the server's own: a stop meant for one that has
+	// been replaced since is refused (409).
+	PID int `json:"pid"`
+	// Restart means another server is about to start, so open pages are left
+	// to reconnect instead of being told their document is gone.
+	Restart bool `json:"restart"`
 }
 
 type TrustRequest struct {

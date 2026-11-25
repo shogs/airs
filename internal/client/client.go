@@ -15,10 +15,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"airs/internal/api"
 	"airs/internal/paths"
+	"airs/internal/version"
 )
 
 // ErrNotRunning is returned by Connect when the daemon is not running and
@@ -41,6 +43,7 @@ var Start = startDaemon
 const (
 	startTimeout    = 2 * time.Second
 	restartInterval = 250 * time.Millisecond
+	exitTimeout     = 5 * time.Second
 )
 
 // Client is a connection to the daemon.
@@ -196,6 +199,43 @@ func (c *Client) Status() (api.StatusResponse, error) {
 }
 
 func (c *Client) Stop() error { return c.do("POST", "/stop", nil, nil) }
+
+// Upgrade returns cl if its server is the same airs version as this process.
+// Otherwise (airs was upgraded while the server ran) it replaces the server
+// with one of this version and returns a client for that.
+func Upgrade(dirs paths.Dirs, cl *Client) (*Client, error) {
+	st, err := cl.Status()
+	if err != nil || st.Version == version.String() {
+		return cl, nil // on an error, the command itself reports it
+	}
+	// The PID makes sure this never stops a server another airs command has
+	// already started. An error means the old server is gone or going.
+	cl.do("POST", "/stop", api.StopRequest{PID: st.PID, Restart: true}, nil)
+	deadline := time.Now().Add(exitTimeout)
+	for time.Now().Before(deadline) {
+		if now, err := cl.Status(); err != nil || now.Version != st.Version {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	WaitExit(st.PID)
+	return Connect(dirs, true)
+}
+
+// WaitExit waits (up to 5s) until the server process has exited, so the next
+// command starts a fresh one instead of reaching the one shutting down.
+func WaitExit(pid int) {
+	if pid <= 0 || pid == os.Getpid() { // in-process daemon (tests)
+		return
+	}
+	deadline := time.Now().Add(exitTimeout)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
 
 // Notes returns the notes of a shared document.
 func (c *Client) Notes(q string) (api.NotesResponse, error) {

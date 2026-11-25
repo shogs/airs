@@ -166,6 +166,25 @@ func TestCloseSendsGone(t *testing.T) {
 	expect(t, ch, Gone)
 }
 
+// A restarting server ends streams without Gone, so pages reconnect.
+func TestDisconnectEndsWithoutGone(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "notes.md")
+	write(t, f, "a")
+	h, _ := New(deb)
+	h.Watch(1, f, false)
+	ch, cancel := h.Subscribe(1)
+	h.Disconnect()
+	if ev, ok := <-ch; ok {
+		t.Fatalf("got %v", ev)
+	}
+	cancel() // must not close the channel again
+	late, _ := h.Subscribe(1)
+	if ev, ok := <-late; ok {
+		t.Fatalf("subscribing while restarting got %v", ev)
+	}
+	h.Close()
+}
+
 func TestMissingDirStillSubscribable(t *testing.T) {
 	h := newHub(t)
 	if err := h.Watch(3, filepath.Join(t.TempDir(), "nope"), true); err != nil {

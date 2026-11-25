@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"airs/internal/netinfo"
 	"airs/internal/paths"
 	"airs/internal/state"
+	"airs/internal/version"
 	"airs/internal/watch"
 )
 
@@ -42,6 +44,9 @@ type Daemon struct {
 	lan   http.Handler
 	port  int
 
+	version string
+	restart atomic.Bool // stopping so that another server can take over
+
 	mu       sync.Mutex
 	fp       string
 	idle     *time.Timer
@@ -55,6 +60,7 @@ func NewDaemon(dirs paths.Dirs, cfg config.Config, src netinfo.Source) (*Daemon,
 	return &Daemon{
 		NetPollInterval: NetPollInterval, IdleGrace: IdleGrace,
 		dirs: dirs, cfg: cfg, src: src, ns: &NetState{}, stopCh: make(chan struct{}),
+		version: version.String(),
 	}, nil
 }
 
@@ -187,7 +193,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	ctlSrv := &http.Server{Handler: d.controlHandler(), ReadHeaderTimeout: 10 * time.Second}
 	go lanSrv.Serve(lanLn)
 	go ctlSrv.Serve(ctlLn)
-	d.logf("serving on :%d (pid %d)", d.port, os.Getpid())
+	d.logf("serving on :%d (pid %d, version %s)", d.port, os.Getpid(), d.version)
 
 	poll := time.NewTicker(d.NetPollInterval)
 	defer poll.Stop()
@@ -204,10 +210,14 @@ loop:
 		}
 	}
 
-	// Tell open pages first (SSE "gone"), give in-flight responses a moment,
-	// then close. Shutdown alone would wait up to 5s for connections that
+	// Tell open pages first (SSE "gone", or on a restart just an ended stream,
+	// so they reconnect), give in-flight responses a moment, then close. Shutdown alone would wait up to 5s for connections that
 	// clients opened speculatively and never used.
-	d.hub.Close()
+	if d.restart.Load() {
+		d.hub.Disconnect()
+	} else {
+		d.hub.Close()
+	}
 	shCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	var wg sync.WaitGroup

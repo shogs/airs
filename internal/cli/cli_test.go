@@ -18,6 +18,7 @@ import (
 	"airs/internal/notes"
 	"airs/internal/paths"
 	"airs/internal/server"
+	"airs/internal/version"
 )
 
 type env struct {
@@ -574,5 +575,77 @@ func TestIsYes(t *testing.T) {
 		if isYes(s) {
 			t.Errorf("%q should be no", s)
 		}
+	}
+}
+
+func TestVersion(t *testing.T) {
+	setup(t, false)
+	setVersion(t, "1.2.3")
+	for _, a := range []string{"version", "--version"} {
+		var out, errb bytes.Buffer
+		if code := Run([]string{a}, &out, &errb); code != 0 || out.String() != "airs version 1.2.3\n" {
+			t.Fatalf("%s: %d %q %q", a, code, out.String(), errb.String())
+		}
+	}
+}
+
+// setVersion makes this process (the CLI, and servers it starts) another version.
+func setVersion(t *testing.T, v string) {
+	t.Helper()
+	old := version.Version
+	version.Version = v
+	t.Cleanup(func() { version.Version = old })
+}
+
+// serverVersion is the running server's version, read without restarting it.
+func (e *env) serverVersion(t *testing.T) string {
+	t.Helper()
+	dirs, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := client.Connect(dirs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := cl.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st.Version
+}
+
+func TestUpgradeRestartsServer(t *testing.T) {
+	e := setup(t, true)
+	setVersion(t, "1.0.0")
+	e.run(t, "stop") // started by setup, before the version was set
+	f := e.file(t, "notes.md")
+	if _, errs, code := e.run(t, f); code != 0 {
+		t.Fatal(errs)
+	}
+	version.Version = "1.1.0"
+	out, errs, code := e.run(t, "list", "--json")
+	if code != 0 || errs != "" || !strings.Contains(out, "notes.md") || !json.Valid([]byte(out)) {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if v := e.serverVersion(t); v != "1.1.0" {
+		t.Fatalf("server is %s", v)
+	}
+	starts := len(e.cancels)
+	if _, errs, code := e.run(t, "list"); code != 0 || len(e.cancels) != starts {
+		t.Fatalf("same version restarted: %d %s", code, errs)
+	}
+	version.Version = "1.2.0"
+	if _, errs, code := e.run(t, "trust", "home"); code != 0 {
+		t.Fatal(errs)
+	}
+	if v := e.serverVersion(t); v != "1.2.0" {
+		t.Fatalf("connect: server is %s", v)
+	}
+	// stop doesn't start a new server only to stop it.
+	version.Version = "1.3.0"
+	starts = len(e.cancels)
+	if _, errs, code := e.run(t, "stop"); code != 0 || len(e.cancels) != starts {
+		t.Fatalf("stop: %d %s, %d starts", code, errs, len(e.cancels)-starts)
 	}
 }

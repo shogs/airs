@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
 	"airs/internal/api"
 	"airs/internal/client"
@@ -20,6 +18,7 @@ import (
 	"airs/internal/qr"
 	"airs/internal/render"
 	"airs/internal/state"
+	"airs/internal/version"
 )
 
 const usage = `airs — read your markdown on other devices
@@ -36,6 +35,7 @@ const usage = `airs — read your markdown on other devices
   airs trust [label]           trust the current network (e.g. your home Wi-Fi)
   airs untrust                 stop trusting the current network
   airs stop                    stop the server (your list is kept)
+  airs version                 show which airs this is
 
 Items are only shared on trusted networks. --any shares an item on any network;
 any_network = true in ~/.config/airs/config.toml turns the check off.
@@ -146,6 +146,9 @@ func (c *cmd) dispatch(args []string) error {
 	case "help", "-h", "--help":
 		fmt.Fprint(c.out, usage)
 		return nil
+	case "version", "--version":
+		fmt.Fprintln(c.out, "airs version", version.String())
+		return nil
 	case "add":
 		return c.add(rest, addUsage("airs add"))
 	case "list", "ls":
@@ -220,7 +223,7 @@ func addUsage(prefix string) string {
 // isCommand reports whether a is a subcommand rather than a path to share.
 func isCommand(a string) bool {
 	switch a {
-	case "help", "-h", "--help", "add", "list", "ls", "notes", "remove", "rm", "qr", "send", "trust", "untrust", "stop", "__serve":
+	case "help", "-h", "--help", "version", "--version", "add", "list", "ls", "notes", "remove", "rm", "qr", "send", "trust", "untrust", "stop", "__serve":
 		return true
 	}
 	return false
@@ -233,12 +236,20 @@ func oneArg(u string, rest []string) (string, error) {
 	return rest[0], nil
 }
 
-func (c *cmd) connect() (*client.Client, error) { return client.Connect(c.dirs, true) }
+// connect returns a client for a server of this version, starting or
+// replacing it if needed.
+func (c *cmd) connect() (*client.Client, error) {
+	cl, err := client.Connect(c.dirs, true)
+	if err != nil {
+		return nil, err
+	}
+	return client.Upgrade(c.dirs, cl)
+}
 
 // connectIfShared starts the daemon only when there is something to restore.
 func (c *cmd) connectIfShared() (*client.Client, error) {
 	if cl, err := client.Connect(c.dirs, false); err == nil {
-		return cl, nil
+		return client.Upgrade(c.dirs, cl)
 	}
 	st, err := state.Open(c.dirs.StateFile())
 	if err != nil {
@@ -613,22 +624,7 @@ func (c *cmd) stop() error {
 	if err := cl.Stop(); err != nil {
 		return err
 	}
-	// Return only once the daemon has exited, so a command right after `stop`
-	// starts a fresh one instead of reaching the one shutting down.
-	waitExit(st.PID, 5*time.Second)
+	client.WaitExit(st.PID)
 	fmt.Fprintln(c.out, "airs stopped (your list is kept for next time)")
 	return nil
-}
-
-func waitExit(pid int, max time.Duration) {
-	if pid <= 0 || pid == os.Getpid() { // in-process daemon (tests)
-		return
-	}
-	deadline := time.Now().Add(max)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,10 +25,7 @@ func (d *Daemon) controlHandler() http.Handler {
 	mux.HandleFunc("POST /trust", d.ctlTrust)
 	mux.HandleFunc("DELETE /trust", d.ctlUntrust)
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, d.status()) })
-	mux.HandleFunc("POST /stop", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]bool{"stopping": true})
-		d.stop()
-	})
+	mux.HandleFunc("POST /stop", d.ctlStop)
 	return mux
 }
 
@@ -58,7 +56,26 @@ func (d *Daemon) status() api.StatusResponse {
 	return api.StatusResponse{
 		BaseURL: BaseURL(info, d.port), NetworkTrusted: trusted, NetworkLabel: d.store.TrustedLabel(fp),
 		Fingerprint: fp, AnyNetwork: d.cfg.AnyNetwork, PID: os.Getpid(),
+		Version: d.version,
 	}
+}
+
+func (d *Daemon) ctlStop(w http.ResponseWriter, r *http.Request) {
+	var req api.StopRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		ctlError(w, 400, "bad request")
+		return
+	}
+	if req.PID != 0 && req.PID != os.Getpid() {
+		ctlError(w, http.StatusConflict, "another server is running")
+		return
+	}
+	if req.Restart {
+		d.logf("restarting (this is version %s)", d.version)
+		d.restart.Store(true)
+	}
+	writeJSON(w, 200, map[string]bool{"stopping": true})
+	d.stop()
 }
 
 func (d *Daemon) ctlList(w http.ResponseWriter, r *http.Request) {
