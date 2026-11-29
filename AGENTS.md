@@ -7,19 +7,26 @@ Pages reload when the file changes, and the reader can leave notes, which airs s
 
 ## Installing airs
 
-Needs Go 1.27+ and macOS. From this repository:
+Needs macOS. With Homebrew:
+
+```sh
+brew install shogs/tap/airs
+```
+
+Or from this repository, with Go 1.27+:
 
 ```sh
 go install ./cmd/airs
 command -v airs
 ```
 
-If `command -v` finds nothing, the Go bin folder isn't on PATH: `$(go env GOBIN)`, or
+After `go install`, if `command -v` finds nothing, the Go bin folder isn't on PATH: `$(go env GOBIN)`, or
 `$(go env GOPATH)/bin` when GOBIN is empty. Tell the person which folder to add; don't edit their
 shell profile unless they ask.
 
 airs shares only on networks the person has trusted. Trusting one is their call, so leave
 `airs trust` and `--any` to them. They run `airs trust home` once, on their home Wi-Fi.
+Keeping airs always on (`brew services start airs`) is their call too.
 
 ## Installing the skill
 
@@ -50,13 +57,12 @@ failure.
 
 - Read [IMPLEMENTATION.md](IMPLEMENTATION.md) first: layout, the background server, links and
   projects, notes, testing.
-- Run `gofmt -l .` (it should print nothing) and `go test -race ./...` before handing work back.
-  `go test -short ./...` skips the end-to-end test, which builds the binary and runs it with a
-  temporary HOME.
-- To try a build by hand without touching the person's own airs, give it its own HOME and port:
-  write `port = 7792` to `$HOME/.config/airs/config.toml` under a temporary HOME, and run every
-  command with that HOME. Each HOME gets its own launchd job, `dev.airs.server.<hash>`. When
-  you're done, run `airs stop` with that HOME and `launchctl bootout gui/$(id -u)/<label>`. Boot
-  out only the jobs you started: one of the `dev.airs.server.*` jobs is the person's own.
+- Run `gofmt -l .` (it should print nothing), `go vet ./...` and `go test -race -short ./...`
+  before handing work back. `-short` skips the end-to-end tests, which register launchd jobs:
+  leave those to the person, and say they haven't been run.
+- Don't test launchd, `brew` or a running server by hand on the person's Mac, even under a
+  temporary HOME. Leave that to the person, and say what hasn't been tested.
+- Two builds with uncommitted changes share a version, so a new one doesn't replace the running
+  server. The person runs `airs stop` after installing one.
 - Keep `README.md`, `IMPLEMENTATION.md`, `skills/airs/SKILL.md` and `airs help` in step with
   any change to commands, flags or JSON output.

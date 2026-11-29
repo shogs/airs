@@ -25,6 +25,7 @@ type env struct {
 	tmp     string
 	home    string
 	net     netinfo.Fake
+	service string // ServiceExe of the servers Start starts
 	cancels []context.CancelFunc
 	wg      sync.WaitGroup
 }
@@ -50,6 +51,7 @@ func setup(t *testing.T, trusted bool) *env {
 		if err != nil {
 			return err
 		}
+		d.ServiceExe = e.service
 		ctx, cancel := context.WithCancel(context.Background())
 		e.cancels = append(e.cancels, cancel)
 		e.wg.Add(1)
@@ -647,5 +649,92 @@ func TestUpgradeRestartsServer(t *testing.T) {
 	starts = len(e.cancels)
 	if _, errs, code := e.run(t, "stop"); code != 0 || len(e.cancels) != starts {
 		t.Fatalf("stop: %d %s, %d starts", code, errs, len(e.cancels)-starts)
+	}
+}
+
+// A service restarts itself, and only when its own binary has changed: another
+// airs (say a development build) must not stop it or start a second server.
+func TestUpgradeLeavesServiceAlone(t *testing.T) {
+	e := setup(t, true)
+	setVersion(t, "1.0.0")
+	e.run(t, "stop") // started by setup, on demand
+	e.service = e.file(t, "airs")
+	f := e.file(t, "notes.md")
+	if _, errs, code := e.run(t, f); code != 0 {
+		t.Fatal(errs)
+	}
+	version.Version = "1.1.0"
+	starts := len(e.cancels)
+	if _, errs, code := e.run(t, "list"); code != 0 || len(e.cancels) != starts {
+		t.Fatalf("%d %s, %d starts", code, errs, len(e.cancels)-starts)
+	}
+	if v := e.serverVersion(t); v != "1.0.0" {
+		t.Fatalf("server is %s", v)
+	}
+}
+
+// A service that doesn't come back (it can't in this test: nothing re-runs it)
+// is replaced by an on-demand server, so the command still works.
+func TestUpgradeServiceThatDoesNotReturn(t *testing.T) {
+	e := setup(t, true)
+	setVersion(t, "1.0.0")
+	e.run(t, "stop")
+	e.service = e.file(t, "airs")
+	f := e.file(t, "notes.md")
+	if _, errs, code := e.run(t, f); code != 0 {
+		t.Fatal(errs)
+	}
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(e.service, later, later)
+	e.service = ""
+	version.Version = "1.1.0"
+	out, errs, code := e.run(t, "list")
+	if code != 0 || !strings.Contains(out, "notes.md") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if v := e.serverVersion(t); v != "1.1.0" {
+		t.Fatalf("server is %s", v)
+	}
+}
+
+func TestTakeOver(t *testing.T) {
+	e := setup(t, true)
+	dirs, err := paths.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.TakeOver(dirs); err != nil { // on demand
+		t.Fatal(err)
+	}
+	if _, err := client.Connect(dirs, false); err == nil {
+		t.Fatal("the on-demand server is still running")
+	}
+	if err := client.TakeOver(dirs); err != nil { // nothing running
+		t.Fatal(err)
+	}
+	e.service = e.file(t, "airs")
+	if _, err := client.Connect(dirs, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.TakeOver(dirs); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("service: %v", err)
+	}
+	if _, err := client.Connect(dirs, false); err != nil {
+		t.Fatal("the service was stopped")
+	}
+}
+
+func TestServeTakesNoArguments(t *testing.T) {
+	setup(t, false)
+	for _, args := range [][]string{{"serve", "x"}, {"serve", "--json"}} {
+		var out, errb bytes.Buffer
+		if code := Run(args, &out, &errb); code != 1 || strings.Contains(errb.String(), "no such file") {
+			t.Fatalf("%v: %d %q", args, code, errb.String())
+		}
+	}
+	var out bytes.Buffer
+	Run([]string{"help"}, &out, io.Discard)
+	if !strings.Contains(out.String(), "airs serve") {
+		t.Fatal(out.String())
 	}
 }

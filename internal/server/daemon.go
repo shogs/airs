@@ -34,6 +34,10 @@ type Daemon struct {
 	NetPollInterval time.Duration
 	IdleGrace       time.Duration
 
+	// ServiceExe makes this a service: it stays up with nothing shared, and
+	// restarts itself from this binary. Empty for an on-demand server.
+	ServiceExe string
+
 	dirs paths.Dirs
 	cfg  config.Config
 	src  netinfo.Source
@@ -45,6 +49,7 @@ type Daemon struct {
 	port  int
 
 	version string
+	exeInfo os.FileInfo // ServiceExe when the server started
 	restart atomic.Bool // stopping so that another server can take over
 
 	mu       sync.Mutex
@@ -100,8 +105,22 @@ func (d *Daemon) pollNet() {
 
 func (d *Daemon) stop() { d.stopOnce.Do(func() { close(d.stopCh) }) }
 
+// Restarting reports whether Run returned because a restart was requested.
+func (d *Daemon) Restarting() bool { return d.restart.Load() }
+
+// stale reports whether a service's binary has been replaced since it started.
+// A missing one (mid-upgrade, or uninstalled) isn't: there's nothing to restart
+// from.
+func (d *Daemon) stale() bool {
+	if d.exeInfo == nil {
+		return false
+	}
+	fi, err := os.Stat(d.ServiceExe)
+	return err == nil && !(os.SameFile(fi, d.exeInfo) && fi.ModTime().Equal(d.exeInfo.ModTime()))
+}
+
 func (d *Daemon) checkIdle() {
-	if len(d.store.Items()) > 0 {
+	if d.ServiceExe != "" || len(d.store.Items()) > 0 {
 		return
 	}
 	d.mu.Lock()
@@ -126,6 +145,9 @@ func (d *Daemon) cancelIdle() {
 	}
 }
 
+// ErrRunning is returned by Run when another server holds the lock.
+var ErrRunning = errors.New("airs is already running")
+
 func lockFile(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -133,13 +155,13 @@ func lockFile(path string) (*os.File, error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("airs is already running")
+		return nil, ErrRunning
 	}
 	return f, nil
 }
 
-// Run serves until ctx is cancelled, Stop is requested, or nothing is left to
-// share. The control socket is created last, so a client that can connect knows
+// Run serves until ctx is cancelled, Stop is requested, or (unless it's a
+// service) nothing is left to share. The control socket is created last, so a client that can connect knows
 // the LAN server is up.
 func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.dirs.EnsureState(); err != nil {
@@ -150,6 +172,11 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
+	if d.ServiceExe != "" {
+		if d.exeInfo, err = os.Stat(d.ServiceExe); err != nil {
+			return err
+		}
+	}
 	os.Remove(d.dirs.Socket()) // stale socket from a crashed daemon
 
 	if d.store, err = state.Open(d.dirs.StateFile()); err != nil {
@@ -211,8 +238,9 @@ loop:
 	}
 
 	// Tell open pages first (SSE "gone", or on a restart just an ended stream,
-	// so they reconnect), give in-flight responses a moment, then close. Shutdown alone would wait up to 5s for connections that
-	// clients opened speculatively and never used.
+	// so they reconnect), give in-flight responses a moment, then close.
+	// Shutdown alone would wait up to 5s for connections that clients opened
+	// speculatively and never used.
 	if d.restart.Load() {
 		d.hub.Disconnect()
 	} else {

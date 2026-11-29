@@ -57,6 +57,8 @@ type StatusResponse struct {
 	AnyNetwork     bool   `json:"any_network"`
 	PID            int    `json:"pid"`
 	Version        string `json:"version"` // the server's, empty before 0.0.1
+	Service        bool   `json:"service"` // run by `airs serve`: stays up, restarts itself
+	Stale          bool   `json:"stale"`   // a service whose binary has been replaced since it started
 }
 
 // StopRequest is the optional body of POST /stop.

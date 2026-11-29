@@ -35,6 +35,7 @@ const usage = `airs — read your markdown on other devices
   airs trust [label]           trust the current network (e.g. your home Wi-Fi)
   airs untrust                 stop trusting the current network
   airs stop                    stop the server (your list is kept)
+  airs serve                   run the server here until stopped (what brew services runs)
   airs version                 show which airs this is
 
 Items are only shared on trusted networks. --any shares an item on any network;
@@ -210,6 +211,8 @@ func (c *cmd) dispatch(args []string) error {
 		return c.untrust()
 	case "stop":
 		return c.stop()
+	case "serve":
+		return errUsage("usage: airs serve")
 	case "__serve":
 		return errUsage("__serve is internal")
 	}
@@ -223,7 +226,7 @@ func addUsage(prefix string) string {
 // isCommand reports whether a is a subcommand rather than a path to share.
 func isCommand(a string) bool {
 	switch a {
-	case "help", "-h", "--help", "version", "--version", "add", "list", "ls", "notes", "remove", "rm", "qr", "send", "trust", "untrust", "stop", "__serve":
+	case "help", "-h", "--help", "version", "--version", "add", "list", "ls", "notes", "remove", "rm", "qr", "send", "trust", "untrust", "stop", "serve", "__serve":
 		return true
 	}
 	return false

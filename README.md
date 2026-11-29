@@ -11,13 +11,41 @@ serving notes.md → http://192.168.1.20:7777/myapp/notes.md
 ...
 ```
 
-## Install (from source)
+## Install
 
-Needs Go 1.27+ and macOS.
+Needs macOS. With Homebrew:
+
+```
+brew install shogs/tap/airs
+```
+
+Homebrew compiles airs on your Mac, installing Go for that if needed. From a checkout of this
+repository, with Go 1.27+:
 
 ```
 go install ./cmd/airs
 ```
+
+After an upgrade, the next command switches a running server to the new version; `stop`,
+`version` and `help` don't. Open pages reconnect.
+
+### Always on (optional)
+
+airs starts by itself when you use it and stops when nothing is shared. To keep it running and
+have your shared items back after you log in:
+
+```
+brew services start airs
+```
+
+- `brew services stop airs` goes back to starting on demand.
+- `airs stop` stops it until you log in again or run `brew services restart airs`. Until then,
+  another `airs` command starts it on demand.
+- The port stays open all the time, but items are still only shared on trusted networks (or
+  wherever `--any` or the config allows).
+- The log is `$(brew --prefix)/var/log/airs.log`.
+- It doesn't see `XDG_CONFIG_HOME` or `XDG_STATE_HOME` from your shell profile. If you set those,
+  put them in `~/.homebrew/services/airs.env` too.
 
 ## Commands
 
@@ -34,6 +62,8 @@ go install ./cmd/airs
 | `airs trust [label]` | Trust the network you're on, e.g. `airs trust home`. |
 | `airs untrust` | Stop trusting the current network. |
 | `airs stop` | Stop the background server. Your list is kept and comes back on the next command. |
+| `airs serve` | Run the server in this process until it's stopped, taking over from one that's running. This is what `brew services` runs. |
+| `airs version` | Show which airs this is. |
 
 Flags for sharing:
 
@@ -74,7 +104,8 @@ Any agent can do the same without the skill, using `airs add <doc> --json --qr` 
 
 - **Background server.** The first command starts a small server through a transient launchd
   job. It isn't a login item and is gone when you log out. The server stops on its own once
-  nothing is shared.
+  nothing is shared. `brew services` keeps it running instead (see
+  [Always on](#always-on-optional)).
 - **Live reload.** Open pages update as soon as the file changes on disk, and your scroll
   position is kept.
 - **Keep reading.** If the server stops, the item is removed, or the file is deleted, the open
@@ -124,7 +155,7 @@ notes = true         # false = readers can't add notes anywhere
 | Path | Contents |
 |---|---|
 | `~/.local/state/airs/state.json` | Shared items and trusted networks |
-| `~/.local/state/airs/airs.log` | Server log |
+| `~/.local/state/airs/airs.log` | Server log (with `brew services`, `$(brew --prefix)/var/log/airs.log`) |
 | `~/.local/state/airs/airs.sock` | Control socket (JSON over HTTP), also meant for a future menu bar app |
 | `<doc>.notes.md` next to each document | Reader notes for that document |
 | `<dir>/<doc>.notes.md` | Notes of a file shared with `--notes-dir <dir>` |
@@ -136,7 +167,7 @@ notes = true         # false = readers can't add notes anywhere
   Use the id instead.
 - **Colons:** listing links break for file names containing `:`.
 - **No reconnect after stop:** open pages show "No longer shared" after `airs stop` and don't
-  resume when the server starts again. Reload the page.
+  resume when the server starts again. Reload the page. (They do reconnect after an upgrade.)
 - **Restart timing:** a link printed at the exact moment the idle server shuts down only works after the next `airs` command.
 - **Failed saves:** if saving the list fails, the running server and `state.json` can disagree.
   If removing fails, open pages aren't told the item is gone.
@@ -157,8 +188,8 @@ notes = true         # false = readers can't add notes anywhere
 ## Development
 
 ```
-go test ./...          # includes an end-to-end test that builds and runs the binary
-go test -short ./...   # skips the end-to-end test
+go test ./...          # includes end-to-end tests that build and run the binary
+go test -short ./...   # skips the end-to-end tests
 ```
 
 See [IMPLEMENTATION.md](IMPLEMENTATION.md) for how airs works inside, security notes, and manual

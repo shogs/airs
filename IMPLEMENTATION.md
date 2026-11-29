@@ -7,7 +7,7 @@ How airs works under the hood, why it's built that way, and what to check by han
 
 | Package | Role |
 |---|---|
-| `cmd/airs` | Entry point. `airs __serve` runs the background server; everything else is the CLI. |
+| `cmd/airs` | Entry point. `airs __serve` runs the on-demand server and `airs serve` the service; everything else is the CLI. |
 | `internal/cli` | Commands, output formatting, AirDrop/clipboard fallback. |
 | `internal/client` | Talks to the server over the control socket and starts it when needed. |
 | `internal/server` | The server: LAN HTTP, control API, access checks, path resolution, live events. |
@@ -19,6 +19,8 @@ How airs works under the hood, why it's built that way, and what to check by han
 | `internal/netinfo` | Identifies the current network (router IP and hardware address). |
 | `internal/airdrop`, `internal/qr` | AirDrop picker (cgo, `NSSharingService`) and QR codes. |
 | `internal/web` | Embedded templates, CSS and the page script. |
+| `internal/version` | Which airs this is: set at build time, else Go's build info, else `dev`. |
+| `packaging` | The Homebrew formula's template. |
 | `skills/airs` | The Claude Code skill that shares documents for review and reads notes back. |
 
 ## Background server
@@ -42,7 +44,27 @@ How airs works under the hood, why it's built that way, and what to check by han
     old server exits still gets a new one.
 - **Single instance.** A lock file ensures only one server runs, and a stale socket is removed on
   start.
-- **Auto exit.** The server exits about 1s after the last item is removed.
+- **Auto exit.** The server exits about 1s after the last item is removed. A service doesn't.
+- **Upgrades.** Every command except `stop`, `version` and `help` first asks the server for its
+  version. If that isn't the CLI's own, the CLI replaces the server.
+  - The stop request carries the old server's PID. With several commands at once, a late one can't
+    stop the new server.
+  - A server stopping for a restart ends event streams without `gone`, so open pages reconnect.
+  - Two builds of the same commit with uncommitted changes have the same version, so they don't
+    replace each other. Run `airs stop` between them.
+- **Service.** `airs serve` runs in the foreground until it's stopped. The formula's `service`
+  block runs it as `sh.brew.airs`.
+  - **Why not wrap start and stop:** brew only launches one command and stops it by ending that
+    process, so the command has to be the server.
+  - **Taking over:** it stops an on-demand server first, as an upgrade does. It refuses to stop
+    another service. Any other failure, such as a port in use, exits 1, and launchd tries again.
+  - **Upgrading:** it restarts only when its own binary has been replaced (`stale` in the status),
+    not when the CLI's version differs. Otherwise a development build and a brew install would
+    restart each other's server on every command. It re-execs the path it was started from, so it
+    keeps its PID and stays brew's job. Brew's path (`opt/airs/bin/airs`) leads to the newest
+    version, so it isn't symlink-resolved.
+  - **Stopping:** `airs stop` exits 0, and `keep_alive successful_exit: false` relaunches it only
+    after a failure.
 - **Shutdown.** Open connections get 300ms to finish, then they're closed.
 - **Log.** `airs.log` is truncated once it passes 1MB.
 
@@ -194,6 +216,18 @@ How airs works under the hood, why it's built that way, and what to check by han
   self-contained `.html` (inline CSS, images as data URIs, no scripts, with note cards) and the
   raw `.md` (the document only, without notes).
 
+## Releases
+
+1. Push a tag: `git tag -a v0.0.1 -m "airs 0.0.1" && git push origin v0.0.1`.
+2. `.github/workflows/release.yml` builds and tests on a Mac runner, creates a GitHub release, and
+   writes `Formula/airs.rb` in `shogs/homebrew-tap` from `packaging/airs.rb`. It pushes there with
+   the `HOMEBREW_TAP_TOKEN` secret, a GitHub token with write access to the tap.
+
+- **Built from source.** Homebrew compiles airs on each Mac, so there are no binaries to build,
+  sign or notarize. Casks can't have services, and GoReleaser's formulas with prebuilt binaries
+  are deprecated.
+- **cgo.** AirDrop needs it; without it airs compiles, but can't AirDrop. The formula turns it on.
+
 ## Security notes (accepted for now)
 
 - **Raw HTML runs.** A malicious `.md` inside a shared folder (a cloned repo, say) could read your
@@ -220,13 +254,13 @@ How airs works under the hood, why it's built that way, and what to check by han
 ## Testing
 
 ```
-go test ./...          # includes an end-to-end test that builds and runs the binary
-go test -short ./...   # skips it
+go test ./...          # includes end-to-end tests that build and run the binary
+go test -short ./...   # skips them
 go test -race ./...
 ```
 
-- **End-to-end test.** It runs the real binary with a temporary HOME and its own port, then cleans
-  up its launchd job.
+- **End-to-end tests.** They run the real binary with a temporary HOME and their own port, then
+  clean up their launchd job.
 - **Network detection.** `internal/netinfo` has a manual test (build tag `manual`) that reads the
   real router address. Run it as a compiled test binary rather than through `go test`, because a
   program started by `go test` can't read the ARP table:

@@ -54,6 +54,8 @@ type harness struct {
 	ctl  *http.Client
 	done chan error
 	tmp  string
+
+	serviceExe string // passed to the daemon by start
 }
 
 // shortTemp keeps Unix socket paths under the 104-byte macOS limit.
@@ -91,6 +93,7 @@ func (h *harness) start(t *testing.T, cfg config.Config) {
 	}
 	d.NetPollInterval = 50 * time.Millisecond
 	d.IdleGrace = 300 * time.Millisecond
+	d.ServiceExe = h.serviceExe
 	h.d = d
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
@@ -650,5 +653,72 @@ func TestStopRestartSendsNoGone(t *testing.T) {
 		if err := h.waitExit(t, time.Second); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func (h *harness) status(t *testing.T) api.StatusResponse {
+	t.Helper()
+	var st api.StatusResponse
+	if code := h.call(t, "GET", "/status", nil, &st); code != 200 {
+		t.Fatal(code)
+	}
+	return st
+}
+
+func TestServiceStaysUpWhenEmpty(t *testing.T) {
+	h := newHarness(t, trusted)
+	h.serviceExe = h.file(t, "airs")
+	h.start(t, config.Config{Port: 0})
+	time.Sleep(600 * time.Millisecond) // > IdleGrace
+	h.call(t, "POST", "/items", api.AddRequest{Path: h.file(t, "notes.md")}, nil)
+	h.call(t, "DELETE", "/items/1", nil, nil)
+	time.Sleep(600 * time.Millisecond)
+	if st := h.status(t); !st.Service || st.Stale {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestServiceStale(t *testing.T) {
+	// As brew has it: a stable link to the installed version's binary.
+	h := newHarness(t, trusted)
+	v1, v2 := h.file(t, "1/airs"), h.file(t, "2/airs")
+	h.serviceExe = filepath.Join(h.tmp, "airs")
+	relink := func(to string) {
+		os.Remove(h.serviceExe)
+		if err := os.Symlink(to, h.serviceExe); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relink(v1)
+	h.start(t, config.Config{Port: 0})
+	if h.status(t).Stale {
+		t.Fatal("stale at start")
+	}
+	relink(v2)
+	if !h.status(t).Stale {
+		t.Fatal("not stale after an upgrade")
+	}
+	os.Remove(h.serviceExe) // mid-upgrade, or uninstalled: nothing to restart from
+	if h.status(t).Stale {
+		t.Fatal("stale with no binary")
+	}
+	relink(v1)
+	if h.status(t).Stale {
+		t.Fatal("stale with its own binary back")
+	}
+	later := time.Now().Add(time.Hour) // rebuilt in place
+	if err := os.Chtimes(v1, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if !h.status(t).Stale {
+		t.Fatal("not stale after a rebuild")
+	}
+}
+
+func TestOnDemandIsNotService(t *testing.T) {
+	h := newHarness(t, trusted)
+	h.start(t, config.Config{Port: 0})
+	if st := h.status(t); st.Service || st.Stale {
+		t.Fatalf("%+v", st)
 	}
 }

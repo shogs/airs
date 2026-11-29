@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"airs/internal/api"
 	"airs/internal/client"
 	"airs/internal/paths"
 )
@@ -253,5 +255,126 @@ func e2eNote(t *testing.T, port int, home string) {
 	resp.Body.Close()
 	if !strings.Contains(string(b), `"text":"e2e note"`) {
 		t.Fatalf("render JSON: %s", b)
+	}
+}
+
+// TestServe runs the real binary as a service, the way brew services does: from
+// a stable link to the installed version.
+func TestServe(t *testing.T) {
+	if testing.Short() {
+		t.Skip("e2e")
+	}
+	tmp, _ := os.MkdirTemp("/tmp", "airssrv")
+	tmp, _ = filepath.EvalSymlinks(tmp)
+	defer os.RemoveAll(tmp)
+	bin := map[string]string{}
+	for _, v := range []string{"0.0.1", "0.0.2"} {
+		bin[v] = filepath.Join(tmp, v, "airs")
+		if out, err := exec.Command("go", "build", "-ldflags", "-X airs/internal/version.Version="+v, "-o", bin[v], ".").CombinedOutput(); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+	}
+	opt := filepath.Join(tmp, "opt")
+	if err := os.Symlink(bin["0.0.1"], opt); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	os.MkdirAll(home, 0o755)
+	os.WriteFile(filepath.Join(home, "notes.md"), []byte("# Notes\n"), 0o644)
+	ln, _ := net.Listen("tcp", ":0")
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	os.MkdirAll(filepath.Join(tmp, "c", "airs"), 0o755)
+	os.WriteFile(filepath.Join(tmp, "c", "airs", "config.toml"), []byte(fmt.Sprintf("port = %d\nany_network = true\n", port)), 0o644)
+	stateDir := filepath.Join(tmp, "s", "airs")
+	env := append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(tmp, "c"), "XDG_STATE_HOME="+filepath.Join(tmp, "s"))
+	airs := func(v string, args ...string) (string, int) {
+		t.Helper()
+		cmd := exec.Command(bin[v], args...)
+		cmd.Env, cmd.Dir = env, home
+		out, err := cmd.CombinedOutput()
+		if _, ok := err.(*exec.ExitError); err != nil && !ok {
+			t.Fatal(err)
+		}
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	defer func() {
+		airs("0.0.1", "stop")
+		label := client.Label(paths.Dirs{State: stateDir})
+		exec.Command("/bin/launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run()
+	}()
+	status := func() (st api.StatusResponse) {
+		c := http.Client{Transport: &http.Transport{DisableKeepAlives: true, Dial: func(_, _ string) (net.Conn, error) {
+			return net.Dial("unix", filepath.Join(stateDir, "airs.sock"))
+		}}}
+		if resp, err := c.Get("http://airs/status"); err == nil {
+			json.NewDecoder(resp.Body).Decode(&st)
+			resp.Body.Close()
+		}
+		return st
+	}
+
+	// It takes over from an on-demand server, keeping what's shared.
+	if out, code := airs("0.0.1", "notes.md"); code != 0 {
+		t.Fatal(out)
+	}
+	var log bytes.Buffer
+	svc := exec.Command(opt, "serve")
+	svc.Env, svc.Dir, svc.Stdout, svc.Stderr = env, home, &log, &log
+	if err := svc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { svc.Wait(); close(exited) }()
+	defer func() { svc.Process.Kill(); <-exited }()
+	fail := func(format string, args ...any) {
+		t.Helper()
+		svc.Process.Kill()
+		<-exited
+		t.Fatalf(format+"\nlog: %s", append(args, log.String())...)
+	}
+	for deadline := time.Now().Add(5 * time.Second); status().PID != svc.Process.Pid; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			fail("the service didn't take over: %+v", status())
+		}
+	}
+	if out, code := airs("0.0.1", "list"); code != 0 || !strings.Contains(out, "notes.md") {
+		fail("list: %d %s", code, out)
+	}
+	if out, code := airs("0.0.1", "serve"); code != 1 || !strings.Contains(out, "already running as a service") {
+		fail("second serve: %d %s", code, out)
+	}
+
+	// It stays up with nothing shared.
+	airs("0.0.1", "remove", "notes.md")
+	time.Sleep(1500 * time.Millisecond) // > IdleGrace
+	if st := status(); st.PID != svc.Process.Pid || !st.Service {
+		fail("after the last remove: %+v", st)
+	}
+
+	// Another version leaves it alone until its own binary is upgraded.
+	if out, code := airs("0.0.2", "notes.md"); code != 0 || status().Version != "0.0.1" {
+		fail("%d %s %+v", code, out, status())
+	}
+	os.Remove(opt)
+	os.Symlink(bin["0.0.2"], opt)
+	if out, code := airs("0.0.2", "list"); code != 0 || !strings.Contains(out, "notes.md") {
+		fail("list after upgrade: %d %s", code, out)
+	}
+	if st := status(); st.Version != "0.0.2" || st.PID != svc.Process.Pid || !st.Service || st.Stale {
+		fail("after upgrade: %+v", st)
+	}
+
+	// A clean stop exits 0, so brew services doesn't start it again.
+	if out, code := airs("0.0.2", "stop"); code != 0 {
+		fail("stop: %s", out)
+	}
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		fail("still running after stop")
+	}
+	if code := svc.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("exit code %d\nlog: %s", code, log.String())
 	}
 }

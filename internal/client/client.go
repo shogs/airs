@@ -44,6 +44,7 @@ const (
 	startTimeout    = 2 * time.Second
 	restartInterval = 250 * time.Millisecond
 	exitTimeout     = 5 * time.Second
+	returnTimeout   = 3 * time.Second // a service restarting itself
 )
 
 // Client is a connection to the daemon.
@@ -203,23 +204,72 @@ func (c *Client) Stop() error { return c.do("POST", "/stop", nil, nil) }
 // Upgrade returns cl if its server is the same airs version as this process.
 // Otherwise (airs was upgraded while the server ran) it replaces the server
 // with one of this version and returns a client for that.
+//
+// A service (airs serve) restarts itself, and only when its own binary has been
+// replaced. It may be a different install from this process's, in which case it
+// stays the version it is.
 func Upgrade(dirs paths.Dirs, cl *Client) (*Client, error) {
 	st, err := cl.Status()
-	if err != nil || st.Version == version.String() {
-		return cl, nil // on an error, the command itself reports it
+	if err != nil { // the command itself reports it
+		return cl, nil
 	}
-	// The PID makes sure this never stops a server another airs command has
-	// already started. An error means the old server is gone or going.
-	cl.do("POST", "/stop", api.StopRequest{PID: st.PID, Restart: true}, nil)
+	if st.Service {
+		if !st.Stale {
+			return cl, nil
+		}
+		cl.requestRestart(st)
+		deadline := time.Now().Add(returnTimeout)
+		for time.Now().Before(deadline) {
+			if now, err := cl.Status(); err == nil && !now.Stale {
+				return cl, nil
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		return Connect(dirs, true)
+	}
+	if st.Version == version.String() {
+		return cl, nil
+	}
+	cl.replace(st)
+	return Connect(dirs, true)
+}
+
+// TakeOver stops the server that's running, if any, so that this process can
+// serve in its place. A service is left alone.
+func TakeOver(dirs paths.Dirs) error {
+	cl, err := Connect(dirs, false)
+	if err != nil {
+		return nil
+	}
+	st, err := cl.Status()
+	if err != nil { // exiting
+		return nil
+	}
+	if st.Service {
+		return fmt.Errorf("airs is already running as a service (pid %d)", st.PID)
+	}
+	cl.replace(st)
+	return nil
+}
+
+// requestRestart asks the server that gave st to make way for another. The PID
+// makes sure this never stops a server another airs command has already
+// started. An error means the old server is gone or going.
+func (c *Client) requestRestart(st api.StatusResponse) {
+	c.do("POST", "/stop", api.StopRequest{PID: st.PID, Restart: true}, nil)
+}
+
+// replace stops the server that gave st and waits until it's gone.
+func (c *Client) replace(st api.StatusResponse) {
+	c.requestRestart(st)
 	deadline := time.Now().Add(exitTimeout)
 	for time.Now().Before(deadline) {
-		if now, err := cl.Status(); err != nil || now.Version != st.Version {
+		if now, err := c.Status(); err != nil || now.PID != st.PID || now.Version != st.Version {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	WaitExit(st.PID)
-	return Connect(dirs, true)
 }
 
 // WaitExit waits (up to 5s) until the server process has exited, so the next

@@ -56,7 +56,7 @@ func (d *Daemon) status() api.StatusResponse {
 	return api.StatusResponse{
 		BaseURL: BaseURL(info, d.port), NetworkTrusted: trusted, NetworkLabel: d.store.TrustedLabel(fp),
 		Fingerprint: fp, AnyNetwork: d.cfg.AnyNetwork, PID: os.Getpid(),
-		Version: d.version,
+		Version: d.version, Service: d.ServiceExe != "", Stale: d.stale(),
 	}
 }
 
