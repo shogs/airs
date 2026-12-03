@@ -224,6 +224,11 @@ func (d *Daemon) ctlNotes(w http.ResponseWriter, r *http.Request) {
 	if ns == nil {
 		ns = []notes.Note{}
 	}
+	for i := range ns {
+		if ns[i].Ink != "" { // agents get a path they can open
+			ns[i].Ink = filepath.Join(filepath.Dir(p), ns[i].Ink)
+		}
+	}
 	writeJSON(w, 200, api.NotesResponse{Path: p, Doc: doc, Notes: ns})
 }
 

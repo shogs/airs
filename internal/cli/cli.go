@@ -43,6 +43,8 @@ any_network = true in ~/.config/airs/config.toml turns the check off.
 Readers can add notes, saved beside the document (README.md → README.notes.md).
 --no-notes turns that off for one item; notes = false in the config turns it off everywhere.
 --notes-dir <dir> keeps a file's notes in <dir> instead.
+Readers can also draw on a page: a drawing is a note with the words it marks and an
+image of the passage, saved in README.ink/ beside the notes file.
 
 Links are http://<mac>:<port>/<project>/<name>. The project is the git repository
 you run airs in (or the folder's name outside one); --project <name> sets it and

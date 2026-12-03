@@ -137,6 +137,11 @@ handwriting into text. Tap a note to edit it, or tap its bin icon to delete it (
   is Live again.
 - **Who can write.** Notes can be added from your trusted network or the Mac itself. Items shared
   with `--any` are read-only on other networks.
+- **Drawing.** Tap **✎ Draw** and mark up the page: circle, underline, cross out, draw arrows.
+  With a pen (Logitech Muse on Vision Pro, Apple Pencil on iPad) your hand keeps scrolling.
+  Tap **Done**, add a comment if you like, and save. The drawing becomes a note with the words it
+  marks and an image of the passage, saved in `README.ink/` next to `README.notes.md`, so an agent
+  reading the notes sees what you marked. **Ink** in the bar shows saved drawings on the page.
 - **Turning notes off.** Use `--no-notes` for one item, or `notes = false` in the config for all of
   them. Mouse clicks on the Mac don't open a note box; select text and use **Add note** instead.
 

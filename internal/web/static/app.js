@@ -153,9 +153,21 @@
 
     // This rule is stored in users' notes files (block, index): never change it.
     var BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,table";
-    var SKIP = ".airs-note,.airs-note-box";
+    var SKIP = ".airs-note,.airs-note-box,.airs-ink-layer";
     var MAX_QUOTE = 2000;
     var notesURL = "/_airs/notes/" + encodeURIComponent(doc.key) + "/" + relPath;
+    var inkURL = "/_airs/ink/" + encodeURIComponent(doc.key) + "/" + relPath;
+    var ink = window.airsInk;
+    var drawBtn = document.getElementById("airs-draw");
+    var drawing = null; // { recorder, bar, done, hint } while draw mode is on
+    var layerBtn = document.getElementById("airs-ink-toggle");
+    var LAYER_KEY = "airs-ink-layer";
+    var layerOn = false;
+    try { layerOn = localStorage.getItem(LAYER_KEY) === "on"; } catch (e) {}
+    var strokesCache = {}; // note id → promise of its strokes JSON
+    var layerGen = 0;
+
+    function inkFileURL(id, f) { return inkURL + "?id=" + encodeURIComponent(id) + "&f=" + f; }
     var list = doc.notes || [];
     var enabled = !!doc.notesEnabled;
     var box = null;
@@ -241,14 +253,114 @@
     function card(n) {
       var c = el("div", "airs-note");
       c.dataset.id = n.id;
+      if (n.ink) c.appendChild(el("div", "airs-note-ink-label", "✎ Drawing"));
       if (n.quote) c.appendChild(el("div", "airs-note-quote", n.quote));
-      if (n.text || !n.quote) c.appendChild(el("div", "airs-note-text", n.text || "(empty note)"));
+      if (n.text || (!n.quote && !n.ink)) c.appendChild(el("div", "airs-note-text", n.text || "(empty note)"));
+      if (n.ink) c.appendChild(thumb(n));
       var t = fmtTime(n.time);
       if (n.edited) t += " · edited " + fmtTime(n.edited);
       c.appendChild(el("div", "airs-note-time", t));
       c.appendChild(binButton(n));
       return c;
     }
+
+    // A drawing's image on its card; tapping opens it full size.
+    function thumb(n) {
+      var a = el("a", "airs-ink-thumb");
+      a.href = inkFileURL(n.id, "png");
+      a.target = "_blank";
+      a.rel = "noopener";
+      var img = el("img");
+      img.loading = "lazy";
+      img.alt = "Drawing" + (n.quote ? ": " + n.quote : "");
+      img.src = a.href;
+      img.addEventListener("error", function () {
+        a.replaceWith(el("div", "airs-ink-missing", "Drawing missing"));
+      });
+      a.appendChild(img);
+      a.addEventListener("click", function (e) { e.stopPropagation(); }); // not an edit
+      return a;
+    }
+
+    // --- the drawing layer: saved ink over its paragraphs ---
+
+    function strokesOf(id) {
+      if (!strokesCache[id]) {
+        strokesCache[id] = fetch(inkFileURL(id, "json"), { cache: "no-store" }).then(function (r) {
+          if (!r.ok) throw new Error("no strokes");
+          return r.json();
+        });
+        strokesCache[id].catch(function () { delete strokesCache[id]; });
+      }
+      return strokesCache[id];
+    }
+
+    // Overlays live outside the article, placed over their block: inside it they
+    // would be clipped by pre/table overflow and shift :last-child styles.
+    var layers = []; // { svg, block }
+    function placeLayers() {
+      layers = layers.filter(function (l) {
+        if (!l.block.isConnected) { l.svg.remove(); return false; }
+        var r = ink.pageRect(l.block);
+        l.svg.style.left = r.left + "px";
+        l.svg.style.top = r.top + "px";
+        return true;
+      });
+    }
+
+    function drawLayer() {
+      var gen = ++layerGen;
+      layers.forEach(function (l) { l.svg.remove(); });
+      layers = [];
+      var inked = list.filter(function (n) { return n.ink; });
+      if (layerBtn) {
+        layerBtn.hidden = !ink || !inked.length;
+        layerBtn.setAttribute("aria-pressed", layerOn ? "true" : "false");
+      }
+      if (!layerOn || !ink) return;
+      var bl = blocks(), fps = bl.map(fingerprint);
+      inked.forEach(function (n) {
+        // Only the paragraph the ink was drawn on: a fallback block would put marks on other text.
+        var i = n.block ? fps.indexOf(n.block) : -1;
+        if (i < 0) return; // the card still has the image
+        var b = bl[i];
+        strokesOf(n.id).then(function (d) {
+          if (gen !== layerGen || !b.isConnected) return;
+          var k = b.getBoundingClientRect().width / (d.width || 1);
+          var NS = "http://www.w3.org/2000/svg";
+          var svg = document.createElementNS(NS, "svg");
+          svg.setAttribute("class", "airs-ink-layer");
+          svg.setAttribute("aria-hidden", "true");
+          (d.strokes || []).forEach(function (st) {
+            var pts = st.points || [];
+            if (!pts.length) return;
+            var avg = pts.reduce(function (a, p) { return a + (p[2] || 0); }, 0) / pts.length;
+            var path = document.createElementNS(NS, "path");
+            path.setAttribute("d", ink.pathD(pts, k));
+            path.setAttribute("stroke-width", String(ink.inkWidth(avg) * k));
+            svg.appendChild(path);
+          });
+          document.body.appendChild(svg);
+          layers.push({ svg: svg, block: b });
+          placeLayers();
+        }, function () {});
+      });
+    }
+
+    if (layerBtn) {
+      layerBtn.addEventListener("click", function () {
+        layerOn = !layerOn;
+        try { localStorage.setItem(LAYER_KEY, layerOn ? "on" : "off"); } catch (e) {}
+        drawLayer();
+      });
+    }
+    var resizeTimer = null;
+    window.addEventListener("resize", function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(drawLayer, 150);
+    });
+    // Boxes, cards and images change heights above a drawing: follow its block.
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(function () { placeLayers(); }).observe(article);
 
     // A bin icon on each card: delete without opening the editor.
     function binButton(n) {
@@ -299,6 +411,7 @@
         unplaced.forEach(function (n) { sec.appendChild(card(n)); });
         article.appendChild(sec);
       }
+      drawLayer();
     }
 
     function upsert(n) {
@@ -321,9 +434,14 @@
       var b = { mode: mode, quote: quote, saving: false, showCard: false };
       b.el = el("div", "airs-note-box");
       if (quote) b.el.appendChild(el("div", "airs-note-quote", quote));
+      if (mode === "ink") {
+        b.preview = el("img", "airs-ink-preview");
+        b.preview.alt = "Your drawing";
+        b.el.appendChild(b.preview);
+      }
       b.ta = el("textarea");
-      b.ta.rows = 3;
-      b.ta.placeholder = "Write a note — type, or write with Apple Pencil";
+      b.ta.rows = mode === "ink" ? 2 : 3;
+      b.ta.placeholder = mode === "ink" ? "Comment (optional)" : "Write a note — type, or write with Apple Pencil";
       b.ta.value = text || "";
       b.el.appendChild(b.ta);
       b.status = el("div", "airs-note-status");
@@ -376,6 +494,7 @@
 
     function closeBox() {
       if (!box) return;
+      if (box.previewURL) URL.revokeObjectURL(box.previewURL);
       box.el.remove();
       box = null;
       var hidden = article.querySelectorAll(".airs-note[hidden]");
@@ -384,6 +503,7 @@
 
     function dirty() {
       if (!box) return false;
+      if (box.mode === "ink") return true; // an unsaved drawing
       var start = box.mode === "edit" ? box.was : "";
       return box.ta.value.trim() !== String(start || "").trim();
     }
@@ -425,22 +545,41 @@
       box.err.hidden = !msg;
     }
 
+    function blobBase64(blob) {
+      return new Promise(function (resolve, reject) {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(String(fr.result).replace(/^data:[^,]*,/, "")); };
+        fr.onerror = function () { reject(fr.error); };
+        fr.readAsDataURL(blob);
+      });
+    }
+
     function save() {
       if (!box || box.saving || !canWrite()) return update();
       var b = box;
       var text = b.ta.value;
-      var body = b.mode === "add"
+      var body = b.mode === "add" || b.mode === "ink"
         ? { block: b.anchor.block, index: b.anchor.index, section: b.anchor.section, heading: b.anchor.heading, quote: b.quote || "", text: text }
         : { id: b.id, was: b.was, text: text };
       b.saving = true;
       b.ta.readOnly = true; // nothing typed now could be saved
       showErr("");
       update();
-      fetch(notesURL, {
-        method: b.mode === "add" ? "POST" : "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        cache: "no-store",
+      var ready = Promise.resolve(body);
+      if (b.mode === "ink") {
+        ready = blobBase64(b.png).then(function (png) {
+          body.png = png;
+          body.strokes = b.strokes;
+          return body;
+        });
+      }
+      ready.then(function (body) {
+        return fetch(b.mode === "ink" ? inkURL : notesURL, {
+          method: b.mode === "edit" ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          cache: "no-store",
+        });
       }).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) { return { r: r, d: d }; });
       }).then(function (res) {
@@ -560,6 +699,15 @@
       var ok = canWrite();
       article.classList.toggle("airs-notes-on", ok);
       if (!ok) addBtn.hidden = true;
+      if (drawBtn) {
+        drawBtn.hidden = !ink || (!ok && !drawing);
+        drawBtn.setAttribute("aria-pressed", drawing ? "true" : "false");
+      }
+      if (drawing) {
+        var blocked = dirty();
+        drawing.done.disabled = blocked;
+        drawing.hint.textContent = blocked ? "Save or cancel the open note first" : "Draw on the page, then tap Done";
+      }
       if (!box) return;
       box.save.disabled = !ok || box.saving;
       if (box.del) box.del.disabled = !ok || box.saving;
@@ -570,6 +718,122 @@
       box.status.textContent = msg;
       box.status.hidden = !msg;
     }
+
+    // --- drawing ---
+
+    function startDraw() {
+      if (drawing || !ink || !canWrite()) return;
+      var rec = ink.Recorder();
+      var bar = el("div", "airs-draw-bar");
+      bar.setAttribute("role", "toolbar");
+      bar.setAttribute("aria-label", "Drawing");
+      var hint = el("span", "airs-draw-hint");
+      function btn(label, cls, fn) {
+        var x = el("button", cls, label);
+        x.type = "button";
+        x.addEventListener("click", fn);
+        bar.appendChild(x);
+        return x;
+      }
+      bar.appendChild(hint);
+      btn("Undo", "airs-draw-undo", function () { rec.undo(); });
+      btn("Clear", "airs-draw-clear", function () { rec.clear(); });
+      btn("Cancel", "airs-draw-cancel", function () { if (discardOK()) stopDraw(); });
+      var done = btn("Done", "airs-draw-done", finishDraw);
+      document.body.appendChild(bar);
+      document.body.classList.add("airs-drawing");
+      drawing = { recorder: rec, bar: bar, done: done, hint: hint };
+      update();
+    }
+
+    // Throwing away strokes asks first; there is no undo.
+    function discardOK() {
+      return !drawing || !drawing.recorder.strokes().length || window.confirm("Discard this drawing?");
+    }
+
+    function stopDraw() {
+      if (!drawing) return;
+      drawing.recorder.destroy();
+      drawing.bar.remove();
+      drawing = null;
+      document.body.classList.remove("airs-drawing");
+      update();
+      if (refreshPending) setTimeout(refresh, 0); // a live update waited for the drawing
+    }
+
+    // The block a point belongs to: the one containing it, else the nearest by height.
+    function blockAt(x, y, bl, rects) {
+      var best = null, bestD = Infinity;
+      for (var i = 0; i < bl.length; i++) {
+        var r = rects[i];
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i;
+        var d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    }
+
+    function finishDraw() {
+      if (!drawing || dirty()) return update();
+      var strokes = drawing.recorder.strokes();
+      if (!strokes.length) return;
+      var bl = blocks();
+      if (!bl.length) return;
+      var rects = bl.map(ink.pageRect);
+      var touched = {};
+      strokes.forEach(function (s) {
+        s.points.forEach(function (p) {
+          var i = blockAt(p[0], p[1], bl, rects);
+          if (i != null) touched[i] = true;
+        });
+      });
+      var idx = Object.keys(touched).map(Number).sort(function (a, b) { return a - b; });
+      var tb = idx.map(function (i) { return bl[i]; });
+      var anchor = tb[0], ar = rects[idx[0]];
+      var words = [];
+      tb.forEach(function (b) { words = words.concat(ink.wordBoxes(b, SKIP)); });
+      var quote = ink.markedQuote(words, strokes, MAX_QUOTE);
+      var r1 = function (v) { return Math.round(v * 10) / 10; };
+      var rel = {
+        version: 1,
+        width: r1(ar.width) || 1,
+        strokes: strokes.map(function (s) {
+          return { points: s.points.map(function (p) { return [r1(p[0] - ar.left), r1(p[1] - ar.top), p[2]]; }) };
+        }),
+      };
+      drawing.done.disabled = true;
+      var session = drawing;
+      // The image shows every block from the first touched to the last, so it reads as the page did.
+      ink.snapshot(bl.slice(idx[0], idx[idx.length - 1] + 1), strokes, { maxWidth: 2000, maxBytes: 1.5e6, skip: SKIP }).then(function (png) {
+        if (drawing !== session) return; // cancelled while the image was made
+        stopDraw();
+        openInk(anchor, quote, rel, png);
+      }, function () {
+        if (drawing === session) {
+          drawing.done.disabled = false;
+          drawing.hint.textContent = "Couldn't make the drawing's image — try again";
+        }
+      });
+    }
+
+    function openInk(anchor, quote, strokes, png) {
+      if (keepDirtyBox()) return;
+      closeBox();
+      box = makeBox("ink", quote, "");
+      box.anchor = anchorFor(anchor);
+      box.png = png;
+      box.strokes = strokes;
+      box.previewURL = URL.createObjectURL(png);
+      box.preview.src = box.previewURL;
+      insertAfter(anchor, box.el);
+      update();
+      box.el.scrollIntoView({ block: "nearest" });
+    }
+
+    if (drawBtn) drawBtn.addEventListener("click", function () {
+      if (!drawing) startDraw();
+      else if (discardOK()) stopDraw();
+    });
 
     // --- input ---
 
@@ -587,7 +851,7 @@
       var sel = window.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().trim()) return;
       if (box) {
-        if (!box.ta.value.trim()) closeBox(); // tapping away closes an empty box
+        if (!box.ta.value.trim() && box.mode !== "ink") closeBox(); // tapping away closes an empty box, never a drawing
         return;
       }
       if (lastPointer !== "touch" && lastPointer !== "pen") return; // mouse clicks never open a box
@@ -630,7 +894,7 @@
 
     return {
       update: update,
-      typing: function () { return !!box && document.activeElement === box.ta; },
+      typing: function () { return !!drawing || (!!box && document.activeElement === box.ta); },
       beforeReplace: function () { if (box) box.el.remove(); },
       afterReplace: function (newList, newEnabled) {
         list = newList;
@@ -684,7 +948,7 @@
       } catch (e) { /* cross-origin or unsupported: keep original src */ }
     }
     // Notes are part of the saved page; the editing box is not.
-    var boxes = clone.querySelectorAll(".airs-note-box,.airs-note-del");
+    var boxes = clone.querySelectorAll(".airs-note-box,.airs-note-del,.airs-ink-layer");
     for (var j = 0; j < boxes.length; j++) boxes[j].remove();
     var hidden = clone.querySelectorAll(".airs-note[hidden]");
     for (var k = 0; k < hidden.length; k++) hidden[k].removeAttribute("hidden");

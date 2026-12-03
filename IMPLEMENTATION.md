@@ -15,7 +15,7 @@ How airs works under the hood, why it's built that way, and what to check by han
 | `internal/watch` | File watching (FSEvents), turned into per-item change events. |
 | `internal/render` | Markdown to HTML (goldmark + chroma). |
 | `internal/project` | Names a project from its git repository (worktree-aware) or folder. |
-| `internal/notes` | The `<doc>.notes.md` file format: read, append, edit. |
+| `internal/notes` | The `<doc>.notes.md` file format: read, append, edit; drawings in `<doc>.ink/`. |
 | `internal/netinfo` | Identifies the current network (router IP and hardware address). |
 | `internal/airdrop`, `internal/qr` | AirDrop picker (cgo, `NSSharingService`) and QR codes. |
 | `internal/web` | Embedded templates, CSS and the page script. |
@@ -170,6 +170,38 @@ How airs works under the hood, why it's built that way, and what to check by han
 - **Watching.** A shared file's watcher also watches its notes file (in its notes folder, if it
   has one); a folder's notes files are inside the folder and already watched.
 
+## Drawings
+
+- **A drawing is a note.** **✎ Draw** covers the page with a canvas. **Done** turns everything
+  drawn since into one note, placed after the first paragraph the ink touches. Its `quote` is the
+  words the ink marks: a word counts if a stroke passes within 4px of it, and for a loop (a
+  stroke whose ends meet within a quarter of its size) only the words whose centre it encloses.
+  The reader can add a comment before saving; the note is valid without one.
+- **Files.** `README.notes.md` gets `README.ink/<id>.png` (the passage with the ink, drawn by the
+  page with its own fonts, for agents and people) and `<id>.json` (strokes relative to the
+  paragraph, plus its width, so the page can redraw them). The marker carries
+  `"ink":"README.ink/<id>.png"`, and the note's body has `![drawing](<README.ink/<id>.png>)` after
+  the quote, so the image shows in any markdown viewer. The marker is the source of truth: removing
+  the image line by hand keeps the drawing. Deleting the note deletes both files. airs refuses a
+  symlinked `.ink` folder, and folder listings hide `X.ink/` when `X.notes.md` is beside it.
+- **Routes.** `POST /_airs/ink/{key}/{rel}` takes the note fields plus `png` (base64) and
+  `strokes`, after the same checks as note writes. `GET /_airs/ink/{key}/{rel}?id=<id>&f=png|json`
+  serves an existing drawing note's files to anyone who may read the page.
+- **Limits.** Request body up to 4 MiB; image up to 4096×4096; up to 500 strokes and 50 000
+  points; pressure 0–1. The page draws the image at most 2000px wide and redraws it smaller while
+  it's over 1.5 MB.
+- **Input.** Pen and finger both draw until a pen has drawn; after that a finger scrolls, so a
+  Muse or Apple Pencil writes while the hand reads. The drawing canvases cover only the viewport
+  and redraw as the page scrolls: WebKit refuses canvases the size of a long page. Live updates
+  wait while draw mode is on. Cancel (or tapping **✎ Draw** again) asks before throwing strokes
+  away.
+- **Layer.** **Ink** in the bar shows saved drawings over their paragraphs, scaled to the
+  paragraph's current width. The overlays sit outside the article, placed over their paragraph
+  and moved when the page's layout changes, so code blocks and tables don't clip them. A drawing
+  is shown only over the exact paragraph it was drawn on (matched by text); otherwise it shows
+  only on its card. The layer is off by default and remembered per browser.
+- **Agents.** `airs notes --json` gives `ink` as an absolute path.
+
 ## Output for scripts and agents
 
 - **`--json`** prints exactly one JSON value on stdout: the item (plus `existed`,
@@ -238,7 +270,8 @@ How airs works under the hood, why it's built that way, and what to check by han
 - **No sign-in.** There are no auth tokens; anyone on a trusted network can open shared items
   and add notes to them.
 - **Notes write to your folders.** Anyone who can add notes can create or append to
-  `<doc>.notes.md` beside a shared document. Nothing else is written.
+  `<doc>.notes.md` beside a shared document, and add drawings (PNG and JSON files, up to 4 MiB a
+  request) to a `<doc>.ink/` folder beside it. Nothing else is written.
 - **`.local` names.** The Host check accepts any `*.local` name. A device on the same network
   could in principle use its own `.local` name to get a page open on the Mac to read shared items
   and add notes. This needs you to open that device's page on the Mac.
@@ -287,6 +320,12 @@ These need real devices and can't be automated:
   the iPad's box is open, and save on the iPad: it shows "Changed on the Mac" and keeps your text.
 - [ ] **Delete.** Tap a note's bin icon (and, separately, **Delete** in the edit box), confirm: the note disappears from the page and from
   `<doc>.notes.md`. Cancelling the confirmation keeps it.
+- [ ] **Muse on Vision Pro.** Tap **✎ Draw**, circle a word and underline another with the Muse,
+  and scroll with your hand between strokes. **Done** shows the image and the marked words; save.
+  `README.ink/` has the PNG, and **Ink** shows the drawing over the page.
+- [ ] **Pencil on iPad.** The same with Apple Pencil; a finger scrolls once the Pencil has drawn.
+- [ ] **Agent reads a drawing.** `airs notes <doc> --json` lists the note with an absolute `ink`
+  path, and the agent can open the image.
 - [ ] **Offline notes.** Turn Wi-Fi off on the iPad with a note box open: the pill shows Offline,
   Save is disabled, the text stays. Turn it back on: Live, and Save works.
 - [ ] **Remove with a page open.** Run `airs remove <name>` while the page is open on the iPad.

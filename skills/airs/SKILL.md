@@ -55,6 +55,10 @@ Edits you make to a shared document reload on the iPad by themselves; don't shar
    ```
    You get `{"path", "doc", "notes": [...]}`. Each note has `section` (the heading it's
    under), `quote` (text the user selected, may be empty) and `text` (what they wrote).
+   A note with `ink` is a drawing: `quote` lists the words the ink marks and `text` is an
+   optional comment. Open the image at `ink` (an absolute path) to see the marks — a circle,
+   a strike-through, an arrow, a question mark — and read them as the user's feedback on
+   that passage.
    An `{"error": …}` result means the document isn't shared (any more); say so.
 2. Work through every note: change the document, answer the question, or ask if it's
    unclear. Say which note each change came from.

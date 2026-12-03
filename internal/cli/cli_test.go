@@ -738,3 +738,11 @@ func TestServeTakesNoArguments(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestHelpMentionsDrawings(t *testing.T) {
+	e := setup(t, false)
+	out, _, _ := e.run(t, "help")
+	if !strings.Contains(out, "README.ink/") {
+		t.Fatal(out)
+	}
+}

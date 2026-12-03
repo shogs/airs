@@ -280,6 +280,9 @@ func (s *httpServer) listing(w http.ResponseWriter, it state.Item, rel, abs stri
 			}
 			isDir = fi.IsDir()
 		}
+		if isDir && isInkDir(abs, name) {
+			continue // a document's drawings, shown with its notes
+		}
 		switch {
 		case isDir:
 			dirs = append(dirs, link{Name: name + "/", Href: url.PathEscape(name) + "/", IsDir: true})
@@ -308,6 +311,17 @@ func (s *httpServer) listing(w http.ResponseWriter, it state.Item, rel, abs stri
 		"URL":     urlPath,
 		"DocJSON": docJSON(map[string]any{"key": it.Key(), "kind": "listing"}),
 	})
+}
+
+// isInkDir reports whether folder name in dir holds the drawings of a notes
+// file beside it (a.ink next to a.notes.md).
+func isInkDir(dir, name string) bool {
+	base, ok := strings.CutSuffix(name, ".ink")
+	if !ok || base == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, base+".notes.md"))
+	return err == nil
 }
 
 func escapeRel(rel string) string {

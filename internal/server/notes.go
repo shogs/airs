@@ -22,6 +22,8 @@ func (s *httpServer) routesNotes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /_airs/notes/{key}/{rel...}", s.postNote)
 	mux.HandleFunc("PUT /_airs/notes/{key}/{rel...}", s.putNote)
 	mux.HandleFunc("DELETE /_airs/notes/{key}/{rel...}", s.deleteNote)
+	mux.HandleFunc("POST /_airs/ink/{key}/{rel...}", s.postInk)
+	mux.HandleFunc("GET /_airs/ink/{key}/{rel...}", s.getInk)
 }
 
 func noteError(w http.ResponseWriter, status int, msg string) {
@@ -30,8 +32,8 @@ func noteError(w http.ResponseWriter, status int, msg string) {
 
 // noteDoc runs every check a note write must pass, in order, and returns the
 // symlink-resolved document the note belongs to and its notes file. It writes
-// the error response itself when a check fails.
-func (s *httpServer) noteDoc(w http.ResponseWriter, r *http.Request, dst any) (string, string, bool) {
+// the error response itself when a check fails. limit caps the request body.
+func (s *httpServer) noteDoc(w http.ResponseWriter, r *http.Request, dst any, limit int64) (string, string, bool) {
 	it, ok := s.byKey(r.PathValue("key"))
 	if !ok {
 		writeJSON(w, http.StatusGone, map[string]bool{"gone": true})
@@ -73,9 +75,11 @@ func (s *httpServer) noteDoc(w http.ResponseWriter, r *http.Request, dst any) (s
 		noteError(w, http.StatusForbidden, "notes can only be added from airs pages")
 		return "", "", false
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNoteBody)).Decode(dst); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
+		if errors.As(err, &tooBig) && limit == maxInkBody {
+			noteError(w, http.StatusBadRequest, "drawing is too large")
+		} else if errors.As(err, &tooBig) {
 			noteError(w, http.StatusBadRequest, "note is too large")
 		} else {
 			noteError(w, http.StatusBadRequest, "bad request")
@@ -109,7 +113,7 @@ func saveError(w http.ResponseWriter, err error) {
 
 func (s *httpServer) postNote(w http.ResponseWriter, r *http.Request) {
 	var in notes.Input
-	doc, nf, ok := s.noteDoc(w, r, &in)
+	doc, nf, ok := s.noteDoc(w, r, &in, maxNoteBody)
 	if !ok {
 		return
 	}
@@ -129,7 +133,7 @@ type noteEdit struct {
 
 func (s *httpServer) putNote(w http.ResponseWriter, r *http.Request) {
 	var e noteEdit
-	_, nf, ok := s.noteDoc(w, r, &e)
+	_, nf, ok := s.noteDoc(w, r, &e, maxNoteBody)
 	if !ok {
 		return
 	}
@@ -143,7 +147,7 @@ func (s *httpServer) putNote(w http.ResponseWriter, r *http.Request) {
 
 func (s *httpServer) deleteNote(w http.ResponseWriter, r *http.Request) {
 	var e noteEdit
-	_, nf, ok := s.noteDoc(w, r, &e)
+	_, nf, ok := s.noteDoc(w, r, &e, maxNoteBody)
 	if !ok {
 		return
 	}

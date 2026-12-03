@@ -44,6 +44,9 @@ type Note struct {
 	Text    string    `json:"text"`
 	Time    time.Time `json:"time"`
 	Edited  time.Time `json:"edited,omitzero"`
+	// Ink is the note's drawing, relative to the notes file's folder
+	// ("README.ink/<id>.png"); empty for a text note.
+	Ink string `json:"ink,omitempty"`
 }
 
 // Input is a new note as sent by a page.
@@ -64,6 +67,7 @@ type marker struct {
 	Section string    `json:"section"`
 	Time    time.Time `json:"time"`
 	Edited  time.Time `json:"edited,omitzero"`
+	Ink     string    `json:"ink,omitempty"`
 }
 
 // ErrNotFound is returned by Edit when no note has the given id.
@@ -127,9 +131,9 @@ func Parse(src []byte) []Note {
 		for j < len(lines) && !isMarker(lines[j]) {
 			j++
 		}
-		quote, text, _ := parseBody(lines[i+1 : j])
+		quote, text, _ := parseBody(lines[i+1:j], m.Ink != "")
 		out = append(out, Note{ID: m.ID, Block: m.Block, Index: m.Index, Section: m.Section,
-			Quote: quote, Text: text, Time: m.Time, Edited: m.Edited})
+			Quote: quote, Text: text, Time: m.Time, Edited: m.Edited, Ink: m.Ink})
 		i = j - 1
 	}
 	return out
@@ -154,7 +158,7 @@ func parseMarker(line string) (marker, bool) {
 
 // parseBody splits the lines after a marker into quote and text. header is the
 // number of lines (blank lines, the ### line, quote lines) before the text.
-func parseBody(lines []string) (quote, text string, header int) {
+func parseBody(lines []string, hasInk bool) (quote, text string, header int) {
 	i := 0
 	skipBlank := func() {
 		for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
@@ -177,6 +181,15 @@ func parseBody(lines []string) (quote, text string, header int) {
 	}
 	if q == nil {
 		i = save
+	}
+	// A drawing's image line belongs to its header, never to its text.
+	j := i
+	for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+		j++
+	}
+	if hasInk && j < len(lines) && isImageLine(lines[j]) {
+		i = j + 1
+		header = i
 	}
 	text = strings.TrimSpace(strings.Join(lines[i:], "\n"))
 	if strings.HasPrefix(text, `\>`) { // see escapeText
@@ -222,7 +235,7 @@ func clean(s string, max int, field string) (string, error) {
 	return strings.ReplaceAll(s, "<!--", "<!‐‐"), nil
 }
 
-func cleanInput(in Input) (Input, error) {
+func cleanInput(in Input, hasInk bool) (Input, error) {
 	var err error
 	fields := []struct {
 		p    *string
@@ -235,7 +248,7 @@ func cleanInput(in Input) (Input, error) {
 			return in, err
 		}
 	}
-	if in.Text == "" && in.Quote == "" {
+	if in.Text == "" && in.Quote == "" && !hasInk {
 		return in, &InputError{"note is empty"}
 	}
 	if in.Index < 0 {
@@ -266,40 +279,61 @@ type Writer struct{ mu sync.Mutex }
 // Append adds a note to notes file p, creating it if needed; docName is the
 // document's file name, used in a new file's heading.
 func (w *Writer) Append(p, docName string, in Input, now time.Time) (Note, error) {
-	in, err := cleanInput(in)
+	in, err := cleanInput(in, false)
 	if err != nil {
 		return Note{}, err
 	}
 	now = now.Truncate(time.Second)
 	m := marker{ID: newID(now), Block: in.Block, Index: in.Index, Section: in.Section, Time: now}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := appendEntry(p, docName, m, in); err != nil {
+		return Note{}, err
+	}
+	return noteOf(m, in), nil
+}
+
+func noteOf(m marker, in Input) Note {
+	return Note{ID: m.ID, Block: m.Block, Index: m.Index, Section: m.Section, Quote: in.Quote, Text: in.Text, Time: m.Time, Ink: m.Ink}
+}
+
+// appendEntry appends the note with marker m to notes file p. The caller holds w.mu.
+func appendEntry(p, docName string, m marker, in Input) error {
 	var b strings.Builder
 	b.WriteString(markerLine(m) + "\n")
-	b.WriteString("### " + in.Heading + " · " + now.Format(headingTime) + "\n\n")
+	b.WriteString("### " + in.Heading + " · " + m.Time.Format(headingTime) + "\n\n")
+	sep := false
 	if in.Quote != "" {
 		for _, l := range strings.Split(in.Quote, "\n") {
 			b.WriteString(strings.TrimRight("> "+l, " ") + "\n")
 		}
-		if in.Text != "" {
+		sep = true
+	}
+	if m.Ink != "" {
+		if sep {
 			b.WriteString("\n")
 		}
+		b.WriteString(imageLine(m.Ink) + "\n")
+		sep = true
 	}
 	if in.Text != "" {
+		if sep {
+			b.WriteString("\n")
+		}
 		b.WriteString(escapeText(in.Text) + "\n")
 	}
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if err := checkRegular(p); err != nil {
-		return Note{}, err
+		return err
 	}
 	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
-		return Note{}, err
+		return err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return Note{}, err
+		return err
 	}
 	prefix := ""
 	if fi.Size() == 0 {
@@ -317,10 +351,8 @@ func (w *Writer) Append(p, docName string, in Input, now time.Time) (Note, error
 			prefix = "\n\n"
 		}
 	}
-	if _, err := f.WriteString(prefix + b.String()); err != nil {
-		return Note{}, err
-	}
-	return Note{ID: m.ID, Block: m.Block, Index: m.Index, Section: m.Section, Quote: in.Quote, Text: in.Text, Time: now}, nil
+	_, err = f.WriteString(prefix + b.String())
+	return err
 }
 
 // Edit replaces the text of note id. was is the text the editor started from;
@@ -417,11 +449,11 @@ func locate(p, id, was string) ([]byte, located, error) {
 	for i, s := range l.lines {
 		trimmed[i] = strings.TrimRight(s, "\n")
 	}
-	quote, cur, header := parseBody(trimmed)
+	quote, cur, header := parseBody(trimmed, l.m.Ink != "")
 	quote, cur = normalize(quote), normalize(cur)
 	l.header = header
 	m := l.m
-	l.current = Note{ID: m.ID, Block: m.Block, Index: m.Index, Section: m.Section, Quote: quote, Text: cur, Time: m.Time, Edited: m.Edited}
+	l.current = Note{ID: m.ID, Block: m.Block, Index: m.Index, Section: m.Section, Quote: quote, Text: cur, Time: m.Time, Edited: m.Edited, Ink: m.Ink}
 	if cur != strings.TrimSpace(normalize(was)) {
 		return nil, l, &ConflictError{Current: l.current}
 	}
@@ -439,7 +471,13 @@ func (w *Writer) Delete(p, id, was string) error {
 		return err
 	}
 	out := append(append([]byte{}, src[:loc.mStart]...), src[loc.end:]...)
-	return writeAtomic(p, out)
+	if err := writeAtomic(p, out); err != nil {
+		return err
+	}
+	if loc.m.Ink != "" {
+		removeInk(p, loc.m.ID)
+	}
+	return nil
 }
 
 func writeAtomic(p string, data []byte) error {

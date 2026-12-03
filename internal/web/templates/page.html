@@ -5,6 +5,8 @@
   <a class="airs-home" href="/" aria-label="All shared documents">airs</a>
   <span class="airs-crumb">{{.Crumb}}</span>
   <span class="airs-actions">
+    <button type="button" id="airs-ink-toggle" title="Show drawings on the page" aria-pressed="false" hidden>Ink</button>
+    <button type="button" id="airs-draw" title="Draw on the page; drawings are saved as notes" aria-pressed="false" hidden>✎ Draw</button>
     <button type="button" id="airs-dl-html" title="Download this page for offline reading">⤓ Page</button>
     <button type="button" id="airs-dl-md" title="Download the markdown source">⤓ .md</button>
   </span>
@@ -15,6 +17,7 @@
 {{template "qr" .URL}}
 </main>
 <script type="application/json" id="airs-doc">{{.DocJSON}}</script>
+<script src="/_airs/static/ink.js" defer></script>
 <script src="/_airs/static/app.js" defer></script>
 </body>
 </html>

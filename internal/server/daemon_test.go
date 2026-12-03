@@ -722,3 +722,21 @@ func TestOnDemandIsNotService(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+func TestControlNotesInkAbsolute(t *testing.T) {
+	h := newHarness(t, trusted)
+	h.start(t, config.Config{Port: 0, Notes: true})
+	p := h.file(t, "notes.md")
+	h.call(t, "POST", "/items", api.AddRequest{Path: p}, nil)
+	real, _ := filepath.EvalSymlinks(p)
+	var w notes.Writer
+	n, err := w.AppendInk(notes.Path(real), "notes.md", notes.Input{Heading: "N"}, notes.Ink{PNG: []byte("x"), Strokes: []byte("{}")}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nr api.NotesResponse
+	h.call(t, "GET", "/notes/"+url.PathEscape(p), nil, &nr)
+	if want := filepath.Join(filepath.Dir(real), "notes.ink", n.ID+".png"); len(nr.Notes) != 1 || nr.Notes[0].Ink != want {
+		t.Fatalf("got %+v, want ink %s", nr.Notes, want)
+	}
+}
